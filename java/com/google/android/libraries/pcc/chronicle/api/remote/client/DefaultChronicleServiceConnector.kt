@@ -28,7 +28,6 @@ import java.time.Duration
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.atomicfu.atomic
-import kotlinx.atomicfu.getAndUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -183,7 +182,7 @@ class DefaultChronicleServiceConnector(
       .onEach { logcat.i("Default CSC: State = %s", it) }
       .onCompletion {
         // If the scope was canceled while we were still connected, unbind the service.
-        val connection = serviceConnection.getAndUpdate { null }
+        val connection = serviceConnection.getAndSet(null)
         connection?.let { context.unbindService(it) }
       }
       .shareIn(
