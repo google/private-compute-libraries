@@ -8,6 +8,7 @@ kt_android_local_test(
         "//java/com/google/android/libraries/pcc/chronicle/api/error",
         "//java/com/google/android/libraries/pcc/chronicle/api/remote",
         "//java/com/google/android/libraries/pcc/chronicle/api/remote:remote_api_java_proto_lite",
+        "//java/com/google/android/libraries/pcc/chronicle/api/remote:remote_api_kt_proto_lite",
         "//java/com/google/android/libraries/pcc/chronicle/api/remote:remote_deps",
         "//java/com/google/android/libraries/pcc/chronicle/api/remote:remote_java",
         "@maven//:com_google_truth_truth",

@@ -16,9 +16,13 @@
 
 package com.google.android.libraries.pcc.chronicle.api.remote
 
-import android.os.DeadObjectException
+import android.os.RemoteException
+import android.os.TransactionTooLargeException
 import com.google.android.libraries.pcc.chronicle.api.error.PolicyViolation
+import com.google.android.libraries.pcc.chronicle.util.Logcat
 import kotlinx.coroutines.CoroutineExceptionHandler
+
+private val logcat = Logcat.serverSide
 
 /**
  * Creates a [CoroutineExceptionHandler] from the receiving [IResponseCallback].
@@ -29,8 +33,12 @@ import kotlinx.coroutines.CoroutineExceptionHandler
  * * Reporting that exception back to the client application via [IResponseCallback.onError].
  *
  * Before reporting the error to the client application, the handler will first ping the binder for
- * the [IResponseCallback] to ensure it's still alive (to not risk an
- * [android.os.DeadObjectException]).
+ * the [IResponseCallback] to skip dead clients. If delivering the error throws a
+ * [TransactionTooLargeException], the handler logs a warning and retries with a small bounded
+ * fallback [RemoteError] preserving the original error type so live clients fail fast. Any other
+ * [RemoteException] (such as a [android.os.DeadObjectException] if the client dies concurrently, or
+ * a failure delivering the fallback error) is caught and logged rather than crashing the server
+ * process.
  *
  * **Note:** This method is intended for use by internal Chronicle infrastructure, it should not be
  * necessary to be used by clients of Chronicle directly.
@@ -39,30 +47,46 @@ fun IResponseCallback.createCoroutineExceptionHandler(): CoroutineExceptionHandl
   CoroutineExceptionHandler { _, throwable ->
     if (!asBinder().pingBinder()) return@CoroutineExceptionHandler
 
-    // If the binder is alive, send the error.
-    try {
+    val remoteError =
       when (throwable) {
-        is RemoteError -> onError(throwable)
+        is RemoteError -> throwable
         is PolicyViolation ->
-          onError(
-            RemoteError(
-              RemoteErrorMetadata.newBuilder()
-                .setErrorType(RemoteErrorMetadata.Type.POLICY_VIOLATION)
-                .setMessage(throwable.toString())
-                .build()
-            )
+          RemoteError(
+            type = RemoteErrorMetadata.Type.POLICY_VIOLATION,
+            message = throwable.toString(),
           )
         else ->
-          onError(
-            RemoteError(
-              RemoteErrorMetadata.newBuilder()
-                .setErrorType(RemoteErrorMetadata.Type.UNKNOWN)
-                .setMessage("Unknown error occurred: ${throwable.javaClass}")
-                .build()
-            )
+          RemoteError(
+            type = RemoteErrorMetadata.Type.UNKNOWN,
+            message = "Unknown error occurred: ${throwable.javaClass}",
           )
       }
-    } catch (e: DeadObjectException) {
-      throw AssertionError("Impossible", e)
+
+    // If the binder is alive, send the error.
+    try {
+      onError(remoteError)
+    } catch (e: TransactionTooLargeException) {
+      logcat.w(
+        e,
+        "Error payload too large for IResponseCallback.onError; sending bounded fallback error",
+      )
+      try {
+        onError(
+          RemoteError(
+            remoteErrorMetadata {
+              errorTypeValue = remoteError.metadata.errorTypeValue
+              message =
+                "Error payload too large to transmit (${remoteError.metadata.errorType.name})."
+            }
+          )
+        )
+      } catch (fallbackException: RemoteException) {
+        logcat.w(
+          fallbackException,
+          "Failed to report fallback error to client via IResponseCallback.onError",
+        )
+      }
+    } catch (e: RemoteException) {
+      logcat.w(e, "Failed to report error to client via IResponseCallback.onError")
     }
   }

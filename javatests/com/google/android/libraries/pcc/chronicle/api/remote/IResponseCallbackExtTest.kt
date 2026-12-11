@@ -16,12 +16,15 @@
 
 package com.google.android.libraries.pcc.chronicle.api.remote
 
+import android.os.DeadObjectException
+import android.os.TransactionTooLargeException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.android.libraries.pcc.chronicle.api.error.PolicyViolation
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteErrorMetadata.Type
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -71,10 +74,10 @@ class IResponseCallbackExtTest {
       scope
         .launch(callback.createCoroutineExceptionHandler()) {
           throw RemoteError(
-            RemoteErrorMetadata.newBuilder()
-              .setErrorType(Type.INVALID)
-              .setMessage("Hello World")
-              .build()
+            remoteErrorMetadata {
+              errorType = Type.INVALID
+              message = "Hello World"
+            }
           )
         }
         .join()
@@ -159,5 +162,145 @@ class IResponseCallbackExtTest {
       )
       .that(secondWasCanceled)
       .isTrue()
+  }
+
+  @Test
+  fun createCoroutineExceptionHandler_deadObjectExceptionFromOnError_doesNotCrash() {
+    val receivedErrors = mutableListOf<RemoteError?>()
+    val uncaughtException =
+      launchFailingRequest(
+        requestFailure = IllegalStateException("Server failure"),
+        onErrorHandler = { error ->
+          receivedErrors.add(error)
+          throw DeadObjectException("Client died")
+        },
+      )
+
+    assertThat(receivedErrors).hasSize(1)
+    assertThat(uncaughtException).isNull()
+    assertWithMessage("Original coroutine scope with the SupervisorJob should still be active")
+      .that(scope.isActive)
+      .isTrue()
+  }
+
+  @Test
+  fun createCoroutineExceptionHandler_transactionTooLargeFromOnError_sendsBoundedFallbackError() {
+    val receivedErrors = mutableListOf<RemoteError?>()
+    val uncaughtException =
+      launchFailingRequest(
+        requestFailure = PolicyViolation("x".repeat(2048)),
+        onErrorHandler = { error ->
+          receivedErrors.add(error)
+          if (receivedErrors.size == 1) {
+            throw TransactionTooLargeException("Payload too large")
+          }
+        },
+      )
+
+    assertThat(receivedErrors).hasSize(2)
+    val fallbackError = checkNotNull(receivedErrors[1])
+    assertThat(fallbackError.metadata.errorType).isEqualTo(Type.POLICY_VIOLATION)
+    assertThat(fallbackError.metadata.message)
+      .isEqualTo("Error payload too large to transmit (POLICY_VIOLATION).")
+    assertThat(fallbackError.extras.isEmpty).isTrue()
+    assertThat(uncaughtException).isNull()
+    assertWithMessage("Original coroutine scope with the SupervisorJob should still be active")
+      .that(scope.isActive)
+      .isTrue()
+  }
+
+  @Test
+  fun createCoroutineExceptionHandler_transactionTooLargeWithUnrecognizedErrorType_sendsBoundedFallbackError() {
+    val receivedErrors = mutableListOf<RemoteError?>()
+    val unrecognizedError =
+      RemoteError(
+        remoteErrorMetadata {
+          errorTypeValue = 999
+          message = "x".repeat(2048)
+        }
+      )
+    val uncaughtException =
+      launchFailingRequest(
+        requestFailure = unrecognizedError,
+        onErrorHandler = { error ->
+          receivedErrors.add(error)
+          if (receivedErrors.size == 1) {
+            throw TransactionTooLargeException("Payload too large")
+          }
+        },
+      )
+
+    assertThat(receivedErrors).hasSize(2)
+    val fallbackError = checkNotNull(receivedErrors[1])
+    assertThat(fallbackError.metadata.errorTypeValue).isEqualTo(999)
+    assertThat(fallbackError.metadata.errorType).isEqualTo(Type.UNRECOGNIZED)
+    assertThat(fallbackError.metadata.message)
+      .isEqualTo("Error payload too large to transmit (UNRECOGNIZED).")
+    assertThat(fallbackError.extras.isEmpty).isTrue()
+    assertThat(uncaughtException).isNull()
+    assertWithMessage("Original coroutine scope with the SupervisorJob should still be active")
+      .that(scope.isActive)
+      .isTrue()
+  }
+
+  @Test
+  fun createCoroutineExceptionHandler_fallbackOnErrorThrowsRemoteException_doesNotCrash() {
+    val receivedErrors = mutableListOf<RemoteError?>()
+    val uncaughtException =
+      launchFailingRequest(
+        requestFailure = IllegalStateException("Server failure"),
+        onErrorHandler = { error ->
+          receivedErrors.add(error)
+          if (receivedErrors.size == 1) {
+            throw TransactionTooLargeException("Payload too large")
+          } else {
+            throw DeadObjectException("Client died during fallback")
+          }
+        },
+      )
+
+    assertThat(receivedErrors).hasSize(2)
+    assertThat(uncaughtException).isNull()
+    assertWithMessage("Original coroutine scope with the SupervisorJob should still be active")
+      .that(scope.isActive)
+      .isTrue()
+  }
+
+  private fun launchFailingRequest(
+    requestFailure: Throwable,
+    onErrorHandler: (RemoteError?) -> Unit,
+  ): Throwable? {
+    val uncaughtException = AtomicReference<Throwable?>()
+    val failingCallback =
+      object : IResponseCallback.Stub() {
+        override fun onError(error: RemoteError?) {
+          onErrorHandler(error)
+        }
+
+        override fun onData(data: RemoteResponse?) {}
+
+        override fun onComplete() {}
+
+        override fun provideCancellationSignal(signal: ICancellationSignal?) {}
+      }
+    val executor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable).apply {
+        setUncaughtExceptionHandler { _, throwable -> uncaughtException.set(throwable) }
+      }
+    }
+    try {
+      runBlocking {
+        scope
+          .launch(
+            executor.asCoroutineDispatcher() + failingCallback.createCoroutineExceptionHandler()
+          ) {
+            throw requestFailure
+          }
+          .join()
+      }
+    } finally {
+      executor.shutdown()
+    }
+    return uncaughtException.get()
   }
 }

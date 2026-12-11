@@ -28,6 +28,7 @@ import com.google.android.libraries.pcc.chronicle.api.remote.RemoteErrorMetadata
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteRequest
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteRequestMetadata
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteResponse
+import com.google.android.libraries.pcc.chronicle.api.remote.remoteRequestMetadata
 import com.google.android.libraries.pcc.chronicle.api.remote.server.RemoteStreamServer
 import com.google.android.libraries.pcc.chronicle.remote.handler.RemoteServerHandler
 import com.google.android.libraries.pcc.chronicle.remote.handler.RemoteServerHandlerFactory
@@ -50,6 +51,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
@@ -130,6 +132,62 @@ class RemoteRouterTest {
     verify(callback, times(1)).provideCancellationSignal(any())
     verify(callback, times(1)).onError(any())
     verify(callback, never()).onComplete()
+  }
+
+  @Test
+  fun serve_serverNotFound_largeMetadata_truncatesErrorMessage() {
+    runBlocking {
+      context.stub { on { findServer(any()) } doReturn null }
+
+      val largeMetadata = remoteRequestMetadata { usageType = "x".repeat(2048) }
+      val largeRequest = RemoteRequest(largeMetadata, entities)
+      val errorDeferred = CompletableDeferred<RemoteError>()
+      val callback = spy(OnErrorCallback(errorDeferred::complete))
+
+      router.serve(largeRequest, callback)
+
+      callback.linkedToDeath.await()
+
+      val e = errorDeferred.await()
+      assertThat(e.metadata.errorType).isEqualTo(Type.UNSUPPORTED)
+      assertThat(e.metadata.message)
+        .isEqualTo(
+          "Server not found for request with metadata: ${largeMetadata.toString().take(1024)}... (truncated)"
+        )
+
+      callback.unlinkedToDeath.await()
+
+      verify(callback, times(1)).provideCancellationSignal(any())
+      verify(callback, times(1)).onError(any())
+      verify(callback, never()).onComplete()
+    }
+  }
+
+  @Test
+  fun serve_serverNotFound_shortMetadata_doesNotTruncateErrorMessage() {
+    runBlocking {
+      context.stub { on { findServer(any()) } doReturn null }
+
+      val shortMetadata = remoteRequestMetadata { usageType = "short_usage" }
+      val shortRequest = RemoteRequest(shortMetadata, entities)
+      val errorDeferred = CompletableDeferred<RemoteError>()
+      val callback = spy(OnErrorCallback(errorDeferred::complete))
+
+      router.serve(shortRequest, callback)
+
+      callback.linkedToDeath.await()
+
+      val e = errorDeferred.await()
+      assertThat(e.metadata.errorType).isEqualTo(Type.UNSUPPORTED)
+      assertThat(e.metadata.message)
+        .isEqualTo("Server not found for request with metadata: $shortMetadata")
+
+      callback.unlinkedToDeath.await()
+
+      verify(callback, times(1)).provideCancellationSignal(any())
+      verify(callback, times(1)).onError(any())
+      verify(callback, never()).onComplete()
+    }
   }
 
   @Test

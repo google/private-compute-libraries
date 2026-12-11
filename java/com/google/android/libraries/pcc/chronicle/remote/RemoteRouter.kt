@@ -24,6 +24,7 @@ import com.google.android.libraries.pcc.chronicle.api.remote.IResponseCallback
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteError
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteErrorMetadata.Type
 import com.google.android.libraries.pcc.chronicle.api.remote.RemoteRequest
+import com.google.android.libraries.pcc.chronicle.api.remote.RemoteRequestMetadata
 import com.google.android.libraries.pcc.chronicle.api.remote.createCoroutineExceptionHandler
 import com.google.android.libraries.pcc.chronicle.api.remote.server.RemoteServer
 import com.google.android.libraries.pcc.chronicle.remote.handler.RemoteServerHandlerFactory
@@ -84,7 +85,7 @@ class RemoteRouter(
           context.findServer(metadata)
             ?: throw RemoteError(
               type = Type.UNSUPPORTED,
-              message = "Server not found for request with metadata: $metadata",
+              message = "Server not found for request with metadata: ${truncateMetadata(metadata)}",
             )
 
         // Check the policy and get it (if there is one). If the policy check fails, or the policy
@@ -149,7 +150,17 @@ class RemoteRouter(
     }
   }
 
+  private fun truncateMetadata(metadata: RemoteRequestMetadata): String {
+    val text = metadata.toString()
+    return if (text.length <= MAX_ERROR_METADATA_LENGTH) {
+      text
+    } else {
+      "${text.take(MAX_ERROR_METADATA_LENGTH)}... (truncated)"
+    }
+  }
+
   companion object {
+    private const val MAX_ERROR_METADATA_LENGTH = 1024
     private val logcat = Logcat.serverSide
   }
 }
